@@ -1,0 +1,149 @@
+name: Build Android APK
+
+# Builds the Kotlin plugin (AAR), then exports the Godot project to a debug APK.
+# Run it from the Actions tab (Run workflow) or by pushing to main.
+# Download the APK from the run page: Artifacts -> VideoEditor-debug-apk.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: write   # needed to publish the APK to Releases
+
+env:
+  GODOT_VERSION: "4.7.2"
+  GRADLE_VERSION: "8.10.2"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Phone-friendly mode: the repo may hold just this workflow + one .zip of the project.
+      # If project.godot is not at the repo root, unpack the first .zip found and use it.
+      - name: Unpack project zip (if needed)
+        run: |
+          if [ ! -f project.godot ]; then
+            ZIP=$(ls ./*.zip 2>/dev/null | head -1)
+            [ -n "$ZIP" ] || { echo "No project.godot and no .zip in the repo root"; exit 1; }
+            mkdir -p _unz
+            unzip -q "$ZIP" -d _unz
+            SRC=$(find _unz -name project.godot -printf '%h\n' | head -1)
+            [ -n "$SRC" ] || { echo "No project.godot inside $ZIP"; exit 1; }
+            cp -a "$SRC"/. .
+          fi
+          ls -la
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+
+      - name: Install Android SDK packages (versions from the Godot docs)
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platform-tools" "build-tools;35.0.0" "platforms;android-35" \
+            "cmake;3.10.2.4988404" "ndk;28.1.13356709"
+
+      - name: Build plugin AAR
+        working-directory: plugin
+        run: gradle --no-daemon :plugin:assembleRelease
+
+      - name: Put AAR into the addon folder
+        run: |
+          mkdir -p addons/video_editor_plugin/bin
+          cp plugin/plugin/build/outputs/aar/plugin-release.aar addons/video_editor_plugin/bin/VideoEditorPlugin.aar
+          ls -l addons/video_editor_plugin/bin
+
+      - name: Install Godot and export templates
+        run: |
+          set -e
+          V="${GODOT_VERSION}-stable"
+          BASE="https://github.com/godotengine/godot/releases/download/${V}"
+          mkdir -p "$HOME/godot"
+          curl -fsSL -o godot.zip "${BASE}/Godot_v${V}_linux.x86_64.zip"
+          unzip -q godot.zip -d "$HOME/godot"
+          chmod +x "$HOME/godot/Godot_v${V}_linux.x86_64"
+          ln -s "$HOME/godot/Godot_v${V}_linux.x86_64" "$HOME/godot/godot"
+          echo "$HOME/godot" >> "$GITHUB_PATH"
+
+          curl -fsSL -o templates.tpz "${BASE}/Godot_v${V}_export_templates.tpz"
+          TPL="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          mkdir -p "$TPL" tpz
+          unzip -q templates.tpz -d tpz
+          cp -r tpz/templates/* "$TPL/"
+          ls "$TPL" | head -30
+
+      - name: Install the Android build template (what Project > Install Android Build Template does)
+        run: |
+          set -e
+          TPL="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          mkdir -p android/build
+          unzip -q "$TPL/android_source.zip" -d android/build
+          echo "${GODOT_VERSION}.stable" > android/.build_version
+          touch android/.gdignore android/build/.gdignore
+
+      - name: Configure Godot (SDK paths, preset, plugin)
+        run: |
+          set -e
+          mkdir -p "$HOME/.config/godot"
+          for f in editor_settings-4.tres editor_settings-4.7.tres; do
+            printf '%s\n' \
+              '[gd_resource type="EditorSettings" format=3]' \
+              '' \
+              '[resource]' \
+              "export/android/java_sdk_path = \"$JAVA_HOME\"" \
+              "export/android/android_sdk_path = \"$ANDROID_HOME\"" \
+              > "$HOME/.config/godot/$f"
+          done
+
+          cp ci/export_presets.cfg export_presets.cfg
+
+          # Enable the addon only in CI so the phone editor keeps working without gradle.
+          if ! grep -q '^\[editor_plugins\]' project.godot; then
+            printf '\n[editor_plugins]\n\nenabled=PackedStringArray("res://addons/video_editor_plugin/plugin.cfg")\n' >> project.godot
+          fi
+
+      - name: Import project
+        run: godot --headless --path . --import || true
+
+      - name: Export debug APK
+        env:
+          GODOT_ANDROID_KEYSTORE_DEBUG_PATH: ${{ github.workspace }}/ci/debug.keystore
+          GODOT_ANDROID_KEYSTORE_DEBUG_USER: androiddebugkey
+          GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD: android
+        run: |
+          mkdir -p build
+          godot --headless --path . --export-debug "Android" build/VideoEditor.apk
+          test -f build/VideoEditor.apk
+
+      # One rolling release called "latest": always holds the newest APK,
+      # so the download link on the Releases page never changes.
+      - name: Publish APK to Releases (latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          gh release delete latest --cleanup-tag --yes || true
+          gh release create latest build/VideoEditor.apk \
+            --target "${{ github.sha }}" \
+            --title "Latest build (#${{ github.run_number }})" \
+            --notes "Build #${{ github.run_number }} from commit ${GITHUB_SHA::7}. Download VideoEditor.apk and install."
+
+      # Backup copy on the run page.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VideoEditor-debug-apk
+          path: build/VideoEditor.apk
+          if-no-files-found: error
+          
