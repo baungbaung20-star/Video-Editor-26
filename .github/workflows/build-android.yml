@@ -37,6 +37,7 @@ jobs:
             [ -n "$SRC" ] || { echo "No project.godot inside $ZIP"; exit 1; }
             cp -a "$SRC"/. .
           fi
+          chmod -R u+w .
           ls -la
 
       - uses: actions/setup-java@v4
@@ -96,6 +97,7 @@ jobs:
       - name: Configure Godot (SDK paths, preset, plugin)
         run: |
           set -e
+          chmod -R u+w .
           mkdir -p "$HOME/.config/godot"
           for f in editor_settings-4.tres editor_settings-4.7.tres; do
             printf '%s\n' \
