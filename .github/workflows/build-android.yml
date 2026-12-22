@@ -13,7 +13,7 @@ permissions:
   contents: write   # needed to publish the APK to Releases
 
 env:
-  GODOT_VERSION: "4.7.2"
+  GODOT_VERSION: "4.8"   # release tag is "<this>-stable"; use "4.7.2" for the old one
   GRADLE_VERSION: "8.10.2"
 
 jobs:
@@ -106,7 +106,8 @@ jobs:
           set -e
           chmod -R u+w .
           mkdir -p "$HOME/.config/godot"
-          for f in editor_settings-4.tres editor_settings-4.7.tres; do
+          MM=$(echo "$GODOT_VERSION" | cut -d. -f1,2)
+          for f in editor_settings-4.tres "editor_settings-${MM}.tres"; do
             printf '%s\n' \
               '[gd_resource type="EditorSettings" format=3]' \
               '' \
